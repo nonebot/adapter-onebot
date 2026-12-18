@@ -177,10 +177,12 @@ class Adapter(BaseAdapter):
                 raise NetworkError(f"WebSocket call api {api} timeout") from None
 
         elif isinstance(self.driver, HTTPClientMixin):
-            api_root = str(self.onebot_config.onebot_api_roots.get(bot.self_id))
-            if not api_root:
+            api_root = self.onebot_config.onebot_api_roots.get(bot.self_id)
+            if api_root is None:
                 raise ApiNotAvailable
-            elif not api_root.endswith("/"):
+
+            api_root = str(api_root)
+            if not api_root.endswith("/"):
                 api_root += "/"
 
             headers = {"Content-Type": "application/json"}
