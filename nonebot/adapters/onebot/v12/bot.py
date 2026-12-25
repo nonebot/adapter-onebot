@@ -135,12 +135,12 @@ def _check_nickname(bot: "Bot", event: MessageEvent) -> None:
     if first_msg_seg.type != "text":
         return
 
-    nicknames = {re.escape(n) for n in bot.config.nickname}
+    nicknames = sorted(bot.config.nickname - {""}, key=len, reverse=True)
     if not nicknames:
         return
 
     # check if the user is calling me with my nickname
-    nickname_regex = "|".join(nicknames)
+    nickname_regex = "|".join(map(re.escape, nicknames))
     first_text = first_msg_seg.data["text"]
     if m := re.search(rf"^({nickname_regex})([\s,，]*|$)", first_text, re.IGNORECASE):
         log("DEBUG", f"User is calling me {m[1]}")
