@@ -132,7 +132,7 @@ def _check_nickname(bot: "Bot", event: MessageEvent) -> None:
     if first_msg_seg.type != "text":
         return
 
-    nicknames = sorted(bot.config.nickname - {""}, key=len, reverse=True)
+    nicknames = sorted(bot.config.nickname, key=len, reverse=True)
     if not nicknames:
         return
 
