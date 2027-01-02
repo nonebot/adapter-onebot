@@ -9,12 +9,13 @@ import re
 from io import BytesIO
 from pathlib import Path
 from base64 import b64encode
-from collections.abc import Iterable
-from typing import Union, Optional, Annotated
+from typing import Union, TypeVar, Optional, Annotated
+from collections.abc import Callable, Iterable, Awaitable
 
 from pydantic import AnyUrl
 from nonebot.utils import escape_tag
 from nonebot.compat import PYDANTIC_V2
+from nonebot.drivers import Request, Response
 
 RICH_REGEX = (
     r"\[(?P<type>[a-zA-Z0-9-_.]+)"
@@ -83,6 +84,33 @@ def get_auth_bearer(access_token: Optional[str] = None) -> Optional[str]:
         return None
     scheme, _, param = access_token.partition(" ")
     return param if scheme.lower() in {"bearer", "token"} else None
+
+
+AccessTokenChecker = Callable[
+    [Request, Optional[str]],
+    Union[bool, Response, Awaitable[Union[bool, Response]]],
+]
+T_AccessTokenChecker = TypeVar("T_AccessTokenChecker", bound=AccessTokenChecker)
+
+WS_CLOSE_REASON_MAX_BYTES = 123
+
+
+def normalize_ws_close_reason(content: Union[str, bytes, None]) -> str:
+    """将响应体归一化为符合 RFC 6455 限制的 WebSocket 关闭原因。
+
+    关闭原因经 UTF-8 编码后不超过 123 字节。
+    """
+    if content is None:
+        return ""
+    text = (
+        content.decode("utf-8", errors="replace")
+        if isinstance(content, bytes)
+        else content
+    )
+    raw = text.encode("utf-8")
+    if len(raw) <= WS_CLOSE_REASON_MAX_BYTES:
+        return text
+    return raw[:WS_CLOSE_REASON_MAX_BYTES].decode("utf-8", errors="ignore")
 
 
 def b2s(b: Optional[bool]) -> Optional[str]:
