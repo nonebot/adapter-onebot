@@ -12,7 +12,7 @@ import inspect
 import contextlib
 from collections.abc import Generator
 from typing_extensions import override
-from typing import Any, Union, Callable, Optional, cast
+from typing import Any, Union, Callable, ClassVar, Optional, cast
 
 from nonebot.exception import WebSocketClosed
 from nonebot.compat import type_validate_python
@@ -34,7 +34,12 @@ from nonebot import get_plugin_config
 from nonebot.adapters import Adapter as BaseAdapter
 from nonebot.adapters.onebot.collator import Collator
 from nonebot.adapters.onebot.store import ResultStore
-from nonebot.adapters.onebot.utils import get_auth_bearer
+from nonebot.adapters.onebot.utils import (
+    AccessTokenChecker,
+    T_AccessTokenChecker,
+    get_auth_bearer,
+    normalize_ws_close_reason,
+)
 
 from . import event
 from .bot import Bot
@@ -65,6 +70,9 @@ class Adapter(BaseAdapter):
     )
 
     _result_store = ResultStore()
+
+    access_token_checkers: ClassVar[list[AccessTokenChecker]] = []
+    """自定义 Access Token 验证钩子列表"""
 
     @override
     def __init__(self, driver: Driver, **kwargs: Any):
@@ -260,10 +268,14 @@ class Adapter(BaseAdapter):
             return
 
         # check access_token
-        response = self._check_access_token(websocket.request)
+        response = await self._check_access_token(websocket.request)
         if response is not None:
-            content = cast(str, response.content)
-            await websocket.close(1008, content)
+            await websocket.close(1008, normalize_ws_close_reason(response.content))
+            return
+
+        if self_id in self.bots:
+            log("WARNING", f"There's already a bot {self_id}, ignored")
+            await websocket.close(1008, "Duplicate X-Self-ID")
             return
 
         await websocket.accept()
@@ -317,8 +329,43 @@ class Adapter(BaseAdapter):
                 log("WARNING", "Signature Header is invalid")
                 return Response(403, content="Signature is invalid")
 
-    def _check_access_token(self, request: Request) -> Optional[Response]:
+    async def _check_access_token(self, request: Request) -> Optional[Response]:
         token = get_auth_bearer(request.headers.get("authorization"))
+
+        if self.access_token_checkers:
+            for checker in tuple(self.access_token_checkers):
+                try:
+                    result = checker(request, token)
+                    if inspect.isawaitable(result):
+                        result = await result
+                except Exception as e:
+                    log(
+                        "ERROR",
+                        (
+                            "<r><bg #f8bbd0>Error while checking access token"
+                            "</bg #f8bbd0></r>"
+                        ),
+                        e,
+                    )
+                    return Response(403, content="Authorization failed")
+
+                if isinstance(result, Response):
+                    log(
+                        "WARNING",
+                        f"Access token check rejected with status {result.status_code}",
+                    )
+                    return result
+
+                if result is not True:
+                    msg = (
+                        "Authorization Header is invalid"
+                        if token
+                        else "Missing Authorization Header"
+                    )
+                    log("WARNING", msg)
+                    return Response(403, content=msg)
+
+            return None
 
         access_token = self.onebot_config.onebot_access_token
         if access_token and access_token != token:
@@ -329,6 +376,7 @@ class Adapter(BaseAdapter):
             )
             log("WARNING", msg)
             return Response(403, content=msg)
+        return None
 
     async def _forward_ws(self, url: URL) -> None:
         headers = {}
@@ -466,3 +514,21 @@ class Adapter(BaseAdapter):
     ):
         """自定义 Bot 的回复函数。"""
         setattr(Bot, "send_handler", send_func)
+
+    @classmethod
+    def on_check_access_token(cls, func: T_AccessTokenChecker) -> T_AccessTokenChecker:
+        """注册自定义 Access Token 验证钩子。
+
+        当注册了至少一个验证钩子时，按注册顺序依次调用钩子替代默认静态
+        `onebot_access_token` 比对；全部钩子均返回 `True` 时放行，任一返回
+        `False` 或自定义 `Response` 时立即拒绝；未注册钩子时保持原有行为不变。
+
+        参数:
+            func: 验证函数，支持同步或异步函数，接收 `(request, token)`，
+                返回 `True` 表示通过，返回 `False` 或自定义 `Response` 表示拒绝。
+        """
+        if "access_token_checkers" not in cls.__dict__:
+            cls.access_token_checkers = list(cls.access_token_checkers)
+        if func not in cls.access_token_checkers:
+            cls.access_token_checkers.append(func)
+        return func
